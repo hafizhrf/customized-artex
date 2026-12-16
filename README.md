@@ -44,6 +44,46 @@ justify it, and every autonomous action passes through scope rules, approval gat
 
 ---
 
+## Customized build (this fork)
+
+This fork diverges from `BaaRai/ARTEX` with one feature: a **keyless `claude-cli` LLM format**
+that runs every model call through the locally installed [`claude` CLI](https://claude.com/claude-code)
+(print mode) instead of an HTTP endpoint. The credentials are the CLI's own login (subscription),
+so ARTEX stores no API key anywhere — set `ARTEX_LLM_PROVIDER=claude-cli` or save a profile with
+format `Claude CLI (local login, no key)` in the UI. See the **Claude CLI (no API key)** section
+under [Configuration](#configuration) for the full protocol, env knobs and constraints.
+
+Clone this fork (the [Quick start](#quick-start) below clones upstream, without this feature):
+
+```bash
+git clone https://github.com/hafizhrf/customized-artex.git
+```
+
+What changed vs upstream:
+
+- `agent/claudecli.go` (new) — the provider: one `claude -p --json-schema` process per turn,
+  system prompt via `--system-prompt`, tool schemas + conversation serialized into the prompt,
+  the structured answer parsed back into normal text / `tool_use` blocks. ARTEX keeps executing
+  every tool itself; the child runs with no built-in tools, no MCP servers, no skills/hooks
+  (`--safe-mode`) and no session file. Knobs: `ARTEX_CLAUDE_BIN`, `ARTEX_CLAUDE_CONFIG_DIR`,
+  `ARTEX_CLAUDE_TIMEOUT`.
+- `agent/provider.go` — `FormatClaudeCLI`, `FromEnv`/`ConfigFrom`/`Provider()` cases,
+  `NeedsAPIKey()` false for the format, `NewProvider` shell-out path, connection-test logging.
+- `db/config.go` — the failover pool admits keyless `claude-cli` profiles alongside `ollama`.
+- `db/schema.sql` + `db/migrations/0040_claude_cli_profile_format.sql` — the `format` CHECK
+  accepts `claude-cli`; the migration re-asserts the list so a fresh first boot accepts it too.
+- `server/task_resolution.go` — task-chain validation treats `claude-cli` as keyless.
+- `server/server_mgmt.go` — the model-list button explains the format has no model endpoint.
+- `web/src/**` — format dropdown entry, keyless key/base-URL labels, health badge and
+  model-list gating. `server/webui/dist` is git-ignored, so rebuild the UI (`./build.sh`)
+  to get these changes in the `embedui` binary.
+- `.env.example`, `README.md` — the new provider value, its env knobs and this section.
+- `agent/claudecli_test.go`, `agent/claudecli_live_test.go`, `server/llm_claude_cli_test.go` —
+  unit tests with a stub CLI, an opt-in live smoke (`ARTEX_CLAUDE_LIVE=1`), and a keyless
+  profile lifecycle test (PostgreSQL).
+
+---
+
 > **Installing ARTEX for the first time?** [INSTALL.md](INSTALL.md) has the three-command Docker
 > setup, the first login with the setup token, and fixes for the most common installation errors.
 
@@ -376,7 +416,8 @@ worker remains confined to the intent it claimed.
 ## Installation
 
 > Requires **PostgreSQL**; exploration requires an **LLM** (`ANTHROPIC_API_KEY` or
-> `OPENAI_API_KEY`, also configurable in the UI).
+> `OPENAI_API_KEY`, also configurable in the UI — or the locally installed `claude`
+> CLI with `ARTEX_LLM_PROVIDER=claude-cli`, which needs no API key).
 
 ### Option 1: one-click install script (recommended)
 
@@ -650,8 +691,28 @@ runtime supports it.
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
 "LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
+`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway | claude-cli`), `ARTEX_LLM_MODEL`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](docs/local-models.md) for the four settings that decide whether a task can finish by proof.
+
+**Claude CLI (no API key)**: `ARTEX_LLM_PROVIDER=claude-cli` routes every model call to the
+locally installed [`claude` CLI](https://claude.com/claude-code) instead of an HTTP endpoint, so the
+credentials are the CLI's own login (subscription) and ARTEX stores no key. Each turn is one
+`claude -p` process: the system prompt goes to `--system-prompt`, the tool schemas and the
+conversation are serialized into the prompt, and the answer comes back as structured JSON
+(`--json-schema`) that ARTEX parses into the usual text / `tool_use` blocks — ARTEX keeps executing
+every tool itself, with its own scope gates and evidence recording. The child runs with no built-in
+tools, no MCP servers, no skills/hooks/CLAUDE.md (`--safe-mode`) and no session file. The CLI
+answers in one shot, so a streaming profile still works but the turn arrives as a single chunk
+instead of token deltas.
+Optional: `ARTEX_LLM_MODEL` (blank = the CLI's configured default model), `ARTEX_CLAUDE_BIN`
+(path to the executable; default `claude` on `PATH`, then `~/.local/bin/claude`),
+`ARTEX_CLAUDE_CONFIG_DIR` (which login to use, e.g. `~/.claude-new-home`) and
+`ARTEX_CLAUDE_TIMEOUT` (per-turn bound such as `10m`; unset = follow the caller's context).
+Constraints: run ARTEX **on the host as the user logged in to `claude`** — a container has neither
+the binary nor the keychain login, so the Docker stack cannot use this format. Temperature,
+`max_tokens` and stop sequences have no CLI flag and are not enforced (the reasoning-effort setting
+maps to `--effort`), the UI's *↻ model list* button does not apply, and every turn re-sends the
+conversation, so prompt-cache hits come from the CLI's own caching.
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
 `https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append

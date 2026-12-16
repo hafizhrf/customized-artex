@@ -108,11 +108,11 @@ function cooldownText(secs: number) {
 }
 
 // The "healthy or not" badge a profile shows on its card. A profile without a Key cannot send any request at all — say that before the breaker;
-// the exception is Ollama, a keyless local server that IS callable without a key. The other states come from the pool's breaker
+// the exception is the keyless formats (Ollama's local server, claude-cli's local login) that ARE callable without a key. The other states come from the pool's breaker
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
-  if (!p.api_key_hint && p.format !== "ollama") {
+  if (!p.api_key_hint && p.format !== "ollama" && p.format !== "claude-cli") {
     return {
       label: t("No Key configured"),
       cls: "border-muted-foreground/40 text-muted-foreground",
@@ -359,7 +359,8 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
       profile?.format === "openai" ||
       profile?.format === "openai-responses" ||
       profile?.format === "ollama" ||
-      profile?.format === "bedrock-gateway"
+      profile?.format === "bedrock-gateway" ||
+      profile?.format === "claude-cli"
         ? profile.format
         : "anthropic",
     // UI-only preset, never stored: re-derived from the saved base URL when a profile reopens.
@@ -518,7 +519,7 @@ function ProfileSheet({
   const loadingModels = modelsRequest.isPending && modelsRequest.variables?.revision === route.id;
 
   function loadModels(silent = false) {
-    if (!route.open || loadingModels || format === "bedrock-gateway") return;
+    if (!route.open || loadingModels || format === "bedrock-gateway" || format === "claude-cli") return;
     if (missingBaseUrl) {
       if (!silent) toast.error(t("A custom endpoint needs a base URL"));
       return;
@@ -673,6 +674,10 @@ function ProfileSheet({
     keyPlaceholder = t("optional — a local Ollama server runs keyless");
     keyLabel = t("API Key (optional for Ollama)");
     basePlaceholder = OLLAMA_DEFAULT_BASE_URL;
+  } else if (format === "claude-cli") {
+    keyPlaceholder = t("not used — the local claude CLI authenticates with its own login");
+    keyLabel = t("API Key (unused for claude-cli)");
+    basePlaceholder = t("not used — no endpoint, calls run as a local claude process");
   } else if (format === "bedrock-gateway") {
     keyLabel = "Bearer token";
     baseLabel = "Gateway base URL (required)";
@@ -819,7 +824,7 @@ function ProfileSheet({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="auto">{t("Automatic")}</SelectItem>
-                <SelectItem value="session" disabled={format === "anthropic" || format === "bedrock-gateway"}>
+                <SelectItem value="session" disabled={format === "anthropic" || format === "bedrock-gateway" || format === "claude-cli"}>
                   {t("Use session key")}
                 </SelectItem>
                 <SelectItem value="off">{t("Off")}</SelectItem>
@@ -1153,6 +1158,7 @@ function ProfileSheet({
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
+                  <SelectItem value="claude-cli">{t("Claude CLI (local login, no key)")}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -1164,7 +1170,7 @@ function ProfileSheet({
               <Input
                 id="p-model"
                 className="font-mono"
-                placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
+                placeholder={format === "ollama" ? "llama3.2" : format === "claude-cli" ? t("blank = the CLI's default model") : "claude-opus-4-8"}
                 value={model}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { model: e.target.value } })}
               />
@@ -1177,7 +1183,7 @@ function ProfileSheet({
                     variant="outline"
                     size="icon"
                     className="shrink-0"
-                    disabled={loadingModels || format === "bedrock-gateway"}
+                    disabled={loadingModels || format === "bedrock-gateway" || format === "claude-cli"}
                     onClick={() => loadModels()}
                     title={t("Load available models from the API")}
                   >

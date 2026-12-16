@@ -161,6 +161,13 @@ const (
 const FormatOllama llm.Format = "ollama"
 const FormatBedrockGateway llm.Format = "bedrock-gateway"
 
+// FormatClaudeCLI marks a profile served by the locally installed `claude` CLI
+// instead of an HTTP endpoint. There is no API key and no base URL: the child
+// process authenticates with its own login (subscription), so NeedsAPIKey is
+// false and NewProvider returns a shell-out provider rather than an SDK client.
+// See claudecli.go for the turn protocol.
+const FormatClaudeCLI llm.Format = "claude-cli"
+
 // DefaultOllamaBaseURL is the base of Ollama's OpenAI-compatible endpoint the
 // provider appends /chat/completions to. Must never end up empty: with an
 // empty BaseURL, the SDK would fall back to OpenAI's public endpoint.
@@ -190,8 +197,9 @@ func normalizeOllamaBaseURL(raw string) string {
 }
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
-// usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+// usable. Ollama (local server) and claude-cli (local `claude` login) are
+// keyless; every cloud format needs one.
+func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama && c.Format != FormatClaudeCLI }
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -243,11 +251,12 @@ const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama (default: inferred from keys)
+//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama|bedrock-gateway|claude-cli (default: inferred from keys)
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
 //	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
-//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama)
+//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama and claude-cli)
+//	ARTEX_CLAUDE_BIN / ARTEX_CLAUDE_CONFIG_DIR = claude-cli only: executable path and login to use
 func FromEnv() (Config, bool) {
 	// Case- and space-insensitive: "Ollama" used to miss every case below and
 	// fall through to anthropic, sending ANTHROPIC_API_KEY to the Ollama base URL.
@@ -304,6 +313,14 @@ func FromEnv() (Config, bool) {
 		if c.BaseURL == "" || c.Model == "" {
 			return Config{}, false
 		}
+	case "claude-cli":
+		// Keyless by construction: the request is a local `claude` CLI process
+		// that authenticates with its own login. No base URL and no key, so a
+		// stale ANTHROPIC_API_KEY can never leak into this path.
+		c.Format = FormatClaudeCLI
+		c.BaseURL = ""
+		c.APIKey = ""
+		c.Proxy = ""
 	default:
 		c.Format = llm.FormatAnthropic
 		c.APIKey = anthKey
@@ -359,6 +376,13 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		c.Format = FormatBedrockGateway
 		// No public-provider defaults: an absent URL, model or token fails closed.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(c.BaseURL, "/invoke-with-response-stream"), "/invoke"), "/")
+	case "claude-cli":
+		// Local `claude` CLI: no endpoint, no credential, model optional
+		// (empty = whatever the CLI is configured to use).
+		c.Format = FormatClaudeCLI
+		c.BaseURL = ""
+		c.APIKey = ""
+		c.Proxy = ""
 	default:
 		c.Format = llm.FormatAnthropic
 		// provider appends "/v1/messages".
@@ -381,7 +405,7 @@ func isFalsy(s string) bool {
 }
 
 // Provider returns the short provider name
-// ("anthropic"/"openai"/"openai-responses"/"ollama").
+// ("anthropic"/"openai"/"openai-responses"/"ollama"/"bedrock-gateway"/"claude-cli").
 func (c Config) Provider() string {
 	switch c.Format {
 	case llm.FormatOpenAI:
@@ -392,6 +416,8 @@ func (c Config) Provider() string {
 		return "ollama"
 	case FormatBedrockGateway:
 		return "bedrock-gateway"
+	case FormatClaudeCLI:
+		return "claude-cli"
 	}
 	return "anthropic"
 }
@@ -418,6 +444,12 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	// claude-cli is not an HTTP provider: no client, no key, no proxy and no
+	// session-affinity header — the request runs as a local `claude` process
+	// authenticated by its own login.
+	if c.Format == FormatClaudeCLI {
+		return &claudeCLIProvider{cfg: c}, nil
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
@@ -776,6 +808,12 @@ func ValidateUserAgent(raw string) (string, error) {
 // SSE stream from flooding the log.
 func logTestConnection(c Config, capt *llmrec.Capture) {
 	attempts := capt.Attempts()
+	if c.Format == FormatClaudeCLI {
+		// The turn runs in a local `claude` process, so no HTTP attempt is ever
+		// recorded — say so instead of logging the "no request was sent" warning.
+		slog.Info("[llm-test] claude-cli: turn served by the local claude CLI", "model", c.Model, "bin", claudeBin())
+		return
+	}
 	if c.Format == FormatBedrockGateway {
 		if len(attempts) == 0 {
 			slog.Warn("[llm-test] bedrock-gateway: no HTTP request was sent")

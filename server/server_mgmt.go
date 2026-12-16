@@ -2951,6 +2951,13 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	provider := strings.TrimSpace(req.Provider)
+	// The claude-cli format has no model-list endpoint: the model comes from the
+	// local `claude` CLI (blank = its configured default), so say that instead
+	// of asking for a key or dialing a public API.
+	if provider == "claude-cli" {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "the claude-cli format lists no models: leave Model empty to use the claude CLI default, or type a model name"})
+		return
+	}
 	// Ollama serves its model list keyless on the local server: no key gate.
 	if apiKey == "" && provider != "ollama" {
 		msg := "no API Key provided"
